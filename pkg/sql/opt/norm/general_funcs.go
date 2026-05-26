@@ -1485,6 +1485,53 @@ func (c *CustomFuncs) JoinPreservesRightRows(join memo.RelExpr) bool {
 	return mult.JoinPreservesRightRows(join.Op())
 }
 
+// CanPushLimitIntoJoinLeft returns true when it is safe to push a Limit into
+// the left input of the given InnerJoin or LeftJoin. This holds in two cases:
+//
+//  1. The join is guaranteed to output every left row at least once
+//     (JoinPreservesLeftRows). Since each left row contributes at least one
+//     output row, limiting the left input to N rows is enough to satisfy an
+//     outer Limit of N.
+//
+//  2. The join is a cross join: an InnerJoin with no ON conditions. The
+//     output cardinality is |left| * |right|. Limiting the left input to N
+//     rows reduces the output to min(N, |left|) * |right| rows. If
+//     |right| >= 1, that is at least min(N, |left| * |right|), which is what
+//     the outer Limit needs. If |right| == 0, the output is empty in either
+//     case. So the rewrite is safe even when the optimizer cannot prove the
+//     right input is non-empty.
+//
+// Case 2 covers cross joins between arbitrary tables without statistics or
+// foreign keys, which JoinPreservesLeftRows rejects. Without this, queries
+// like `SELECT * FROM t1 CROSS JOIN t2 LIMIT 1` perform full scans of both
+// inputs.
+func (c *CustomFuncs) CanPushLimitIntoJoinLeft(join memo.RelExpr) bool {
+	if c.JoinPreservesLeftRows(join) {
+		return true
+	}
+	if ij, ok := join.(*memo.InnerJoinExpr); ok {
+		return ij.On.IsTrue()
+	}
+	return false
+}
+
+// CanPushLimitIntoJoinRight is the mirror of CanPushLimitIntoJoinLeft: it
+// returns true when it is safe to push a Limit into the right input of the
+// given InnerJoin. See CanPushLimitIntoJoinLeft for the reasoning.
+//
+// Note that, unlike its left counterpart, this function only accepts
+// InnerJoins. LeftJoins can be null-extended on the right side, so a limit
+// on the right input would not be safe in general.
+func (c *CustomFuncs) CanPushLimitIntoJoinRight(join memo.RelExpr) bool {
+	if c.JoinPreservesRightRows(join) {
+		return true
+	}
+	if ij, ok := join.(*memo.InnerJoinExpr); ok {
+		return ij.On.IsTrue()
+	}
+	return false
+}
+
 // IndexJoinPreservesRows returns true if the index join is guaranteed to
 // produce the same number of rows as its input.
 func (c *CustomFuncs) IndexJoinPreservesRows(p *memo.IndexJoinPrivate) bool {

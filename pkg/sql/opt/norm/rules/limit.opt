@@ -124,13 +124,25 @@ $input
 )
 
 # PushLimitIntoJoinLeft pushes a Limit into the left input of an InnerJoin or
-# LeftJoin when rows from the left input are guaranteed to be preserved by the
-# join. Since the join creates an output row for each left input row, we only
-# need that many rows from that input. We can only do this if the limit ordering
-# refers only to the left input columns. We check that the cardinality of the
-# left input is more than the limit, to prevent repeated applications of the
-# rule. We also check that the left input has no outer columns to avoid
-# interfering with decorrelation.
+# LeftJoin in two cases:
+#
+#  1. The join is guaranteed to output every left row at least once. Since each
+#     left row contributes at least one output row, we only need that many rows
+#     from the left input to satisfy the limit.
+#
+#  2. The join is a cross join (InnerJoin with no ON conditions). The output of
+#     a cross join has cardinality |left| * |right|, so limiting the left input
+#     to N rows reduces the output to min(N, |left|) * |right| rows, which is
+#     still at least N rows when |right| >= 1. If |right| == 0, the join output
+#     is empty in either case. Cross joins between arbitrary tables fall into
+#     this case but not case 1 (because the optimizer cannot prove the right
+#     input is non-empty without statistics or foreign keys). See
+#     CanPushLimitIntoJoinLeft for details.
+#
+# We can only do this if the limit ordering refers only to the left input
+# columns. We check that the cardinality of the left input is more than the
+# limit, to prevent repeated applications of the rule. We also check that the
+# left input has no outer columns to avoid interfering with decorrelation.
 #
 # Why can we only match InnerJoins and LeftJoins (e.g. not FullJoins)?
 #
@@ -156,7 +168,7 @@ $input
             $on:*
             $private:*
         ) &
-        (JoinPreservesLeftRows $input)
+        (CanPushLimitIntoJoinLeft $input)
     $limitExpr:(Const $limit:*) &
         (IsPositiveInt $limit) &
         (CanRepresentMaxRows $limit) &
@@ -179,7 +191,8 @@ $input
     $ordering
 )
 
-# PushLimitIntoJoinRight mirrors PushLimitIntoJoinLeft.
+# PushLimitIntoJoinRight mirrors PushLimitIntoJoinLeft, covering both the
+# "join preserves right rows" case and the cross join case.
 [PushLimitIntoJoinRight, Normalize]
 (Limit
     $input:(InnerJoin
@@ -188,7 +201,7 @@ $input
             $on:*
             $private:*
         ) &
-        (JoinPreservesRightRows $input)
+        (CanPushLimitIntoJoinRight $input)
     $limitExpr:(Const $limit:*) &
         (IsPositiveInt $limit) &
         (CanRepresentMaxRows $limit) &
